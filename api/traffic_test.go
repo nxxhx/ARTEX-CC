@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -175,5 +176,45 @@ func TestHandleTCPStreams(t *testing.T) {
 	b := finding.Bindings
 	if len(b) != 2 || b[0].Missing || b[0].Stream == nil || b[0].Stream.Port != 5432 || !b[0].Stream.Truncated || b[0].Stream.Preview != nil || !b[1].Missing || b[1].Stream != nil {
 		t.Errorf("bindings = %s", raw)
+	}
+}
+
+func TestHandleTrafficDetail_DecodesGzipResponse(t *testing.T) {
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := zw.Write([]byte(`{"ok":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := tr.DB()
+	if _, err := db.Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
+VALUES('1700001200-0002',1700001200,'api.example.com','GET','/login','http://api.example.com/login',200,'application/json',0,?,'', 'chat/1',1,'127.0.0.1')`, gz.Len()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO exchange_bodies(id,req_head,resp_head,resp_body) VALUES('1700001200-0002','GET /login HTTP/1.1',?,?)`,
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip", gz.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	h := New(&mockStore{}, tr, 1, 10).Handler()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traffic/1700001200-0002", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body)
+	}
+	var got struct {
+		Response string `json:"response"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	if !strings.Contains(got.Response, `{"ok":true}`) {
+		t.Fatalf("response body was not decoded: %q", got.Response)
 	}
 }

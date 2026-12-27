@@ -90,6 +90,11 @@ func (a *API) handleTrafficDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "exchange not found")
 		return
 	}
+	if head, dec, ok := a.traffic.DecodedResponse(id); ok {
+		// The stored response body is what crossed the wire (often gzip).
+		// The UI expects text, so show the decoded body like the MCP tools do.
+		resp = head + "\n" + string(dec)
+	}
 	writeJSON(w, http.StatusOK, struct {
 		traffic.ExchangeMeta
 		Request  string `json:"request"`
